@@ -1,0 +1,391 @@
+!!-- เข้าทาง wifi ใช้ 199.41 , ทางสาย ใช้ 198.41 "Debian"
+	"Proxmox" ใช้ .40 เลข 199, 198 เหมือนกัน --!!
+
+
+// ขั้นตอนสร้าง container, node-red ,MQTT ไฟล์ docker-compose และ code Arduino //
+🛠️ขั้นตอนที่ 1: สร้าง Volume  (สร้างใน portainer) --ดูใน docker-compose--!!
+- mosquitto_config
+- mosquitto_data
+- mosquitto_log
+- nodered_data
+- mysql_data
+
+----------------------------------
+🛠️ขั้นตอนที่ 2: สร้าง Stack ใน Portainer
+-- ไปที่ Portainer -> Stacks -> Add stack
+- ตั้งชื่อ
+- นำไฟล์ docker-compose ที่ทำเอาไปใส่
+- กด Deploy the stack
+
+----------------------
+🛠️ขั้นตอนที่ 3: "ฝัง Config" 
+- ใน Portainer ไปที่เมนู Containers
+- หา mqtt_broker แล้วกดปุ่ม > Console (รูปขีดๆ ท้ายชื่อ)
+- กด Connect (ใช้ /bin/sh และ user root ตามค่าเดิม)
+
+- ก๊อปปี้คำสั่งนี้ไปวางทีละบรรทัด ในหน้าจอดำๆ
+!!--คำสั่งนี้จะเขียนไฟล์ config ลงไปใน volume--!!
+echo "listener 1883 0.0.0.0" > /mosquitto/config/mosquitto.conf
+echo "allow_anonymous false" >> /mosquitto/config/mosquitto.conf
+echo "password_file /mosquitto/config/passwd" >> /mosquitto/config/mosquitto.conf
+
+--------------------------------
+🛠️ขั้นตอนที่ 4: Restart เพื่อเริ่มใช้งานจริง
+-- ตอนนี้ไฟล์ Config ไปนอนรอใน Volume แล้ว แต่ Mosquitto ยังใช้ค่าเก่าอยู่ ต้องรีสตาร์ท
+- กลับไปหน้า Containers ใน Portainer
+- ติ๊กถูกหน้า mqtt_broker
+- กดปุ่ม Restart
+
+
+--------------------------------
+!!//---- docker-compose ----//!!
+
+version: '3.8'
+
+services:
+  mosquitto:
+    image: eclipse-mosquitto
+    container_name: mqtt_broker
+    restart: always
+    ports:
+      - "1883:1883"
+      - "9001:9001"
+    volumes:
+      - mosquitto_config:/mosquitto/config
+      - mosquitto_data:/mosquitto/data
+      - mosquitto_log:/mosquitto/log
+
+  node-red:
+    image: nodered/node-red
+    container_name: nodered_server
+    restart: always
+    ports:
+      - "1880:1880"
+    volumes:
+      - nodered_data:/data
+    depends_on:
+      - mosquitto
+      - mysql_db
+
+  mysql_db:
+    image: mysql:8.0
+    container_name: mysql_iot
+    restart: always
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpassword
+      MYSQL_DATABASE: iot_garden
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+
+  phpmyadmin:
+    image: phpmyadmin/phpmyadmin
+    container_name: phpmyadmin_iot
+    restart: always
+    environment:
+      # จุดสำคัญ: ต้องใส่ชื่อ Service ของ Database ให้ตรง
+      PMA_HOST: mysql_db
+      PMA_PORT: 3306
+    ports:
+      - "8081:80"
+    depends_on:
+      - mysql_db
+
+# ระบุว่าเราจะใช้ Volume ที่สร้างรอไว้แล้ว (ไม่ต้องสร้างใหม่)
+volumes:
+  mosquitto_config:
+    external: true
+  mosquitto_data:
+    external: true
+  mosquitto_log:
+    external: true
+  nodered_data:
+    external: true
+  mysql_data:
+    external: true
+
+------------------------------------------------------------
+//
+ตั้งค่าบางอย่างใน Node-red ต้องดู ใน Arduino เช่น mqtt, function (กันลืม)
+//
+การตั้งค่า SQL ดูใน docker-compose เช่น user, password (กันลืม)
+
+------------------------------------------------
+//-- การติดตั้ง ESP-32 และนำไปใช้ + ตั้งPort + ทดสอบ --//
+1) กดที่ File -> Preferences
+
+2) ใส่ URL ในช่อง https://raw.githubusercontent.com/espressif/arduino-esp32/gh-pages/package_esp32_index.json
+
+3) กด OK
+
+4) -- นำไปใช้ -- กดที่ Tools -> Board -> Boards Manager -> ค้นหา esp32
+
+5) กด INSTALL
+
+6) กดที่ Tools -> Board -> กดที่ esp32 แล้วเลือก = ESP32 Dev Module
+
+7) -- ตั้งPort -- Port = COM3
+
+8) -- ทดสอบ -- 
+   1. กด ✅ จากนั้นกด "-->" Upload
+   2.  กดที่ Serial Monitor เพื่อดูผลลัพธ์
+
+--------------------------------
+!!//---- Arduino esp-32 ----//!!
+
+#include <WiFi.h>           // ใช้ WiFi.h สำหรับ ESP32
+#include <PubSubClient.h>
+#include <DHT.h>            // เรียกใช้ DHT Library
+
+// --- ตั้งค่า WiFi ---
+const char* ssid = "CVC_241";     // ⚠️ ชื่อ WiFi เดิมของคุณ
+const char* password = "CVC_241@"; // ⚠️ รหัส WiFi เดิมของคุณ
+
+// --- ตั้งค่า MQTT ---
+const char* mqtt_server = "192.168.199.41"; // IP Server เดิมของคุณ
+const int mqtt_port = 1883;
+const char* mqtt_user = "myuser";
+const char* mqtt_pass = "mypassword";
+const char* mqtt_topic = "sensors/field1";
+
+// --- ตั้งค่า Hardware Pins ---
+#define DHTPIN 4          // ขา Data ของ DHT11 ต่อที่ GPIO 4
+#define DHTTYPE DHT11     // ระบุรุ่นเซ็นเซอร์เป็น DHT11
+#define SOIL_PIN 34     // ขา Analog ของ Soil Sensor ต่อที่ GPIO 34
+
+DHT dht(DHTPIN, DHTTYPE);
+WiFiClient espClient;
+PubSubClient client(espClient);
+
+void setup() {
+  Serial.begin(115200);
+  
+  // เริ่มต้นเซ็นเซอร์ DHT
+  dht.begin();
+  
+  // ตั้งค่าความละเอียดการอ่าน Analog ของ ESP32 (12-bit: 0-4095)
+  analogReadResolution(12); 
+
+  setup_wifi();
+  client.setServer(mqtt_server, mqtt_port);
+}
+
+void setup_wifi() {
+  delay(10);
+  Serial.println();
+  Serial.print("Connecting to WiFi... ");
+  WiFi.begin(ssid, password);
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println("\nWiFi connected");
+  Serial.print("IP address: ");
+  Serial.println(WiFi.localIP());
+}
+
+void reconnect() {
+  while (!client.connected()) {
+    Serial.print("Attempting MQTT connection...");
+    // สุ่ม Client ID ใหม่ทุกครั้งเพื่อไม่ให้ชนกัน
+    String clientId = "ESP32-" + String(random(0xffff), HEX);
+    
+    if (client.connect(clientId.c_str(), mqtt_user, mqtt_pass)) {
+      Serial.println("connected");
+    } else {
+      Serial.print("failed, rc=");
+      Serial.print(client.state());
+      Serial.println(" try again in 2 seconds");
+      delay(2000);
+    }
+  }
+}
+
+String makePayload() {
+  // 1. อ่านค่า DHT11
+  float h = dht.readHumidity();
+  float t = dht.readTemperature(); // อุณหภูมิเป็น Celsius
+
+  // เช็คว่าอ่านค่า DHT ได้ไหม (กันค่า NaN)
+  if (isnan(h) || isnan(t)) {
+    Serial.println("Failed to read from DHT sensor!");
+    t = 0.0;
+    h = 0.0;
+  }
+
+  // 2. อ่านค่า Soil Moisture
+  // ยังต้องอ่านค่า Raw เพื่อนำมาคำนวณ % แต่จะไม่ส่งออกไป
+  int raw_soil = analogRead(SOIL_PIN);
+  
+  // แปลงเป็นเปอร์เซ็นต์ (Calibrate: แห้ง=4095, เปียก=1500)
+  int hum_soil = map(raw_soil, 4095, 1500, 0, 100); 
+  
+  // กันค่าเกิน 0-100%
+  if (hum_soil < 0) hum_soil = 0;
+  if (hum_soil > 100) hum_soil = 100;
+
+  // 3. สร้าง JSON (แก้ไข: เอา raw ออกแล้ว)
+  // รูปแบบ JSON จะเหลือแค่ {"temp": 30.5, "hum": 60}
+  String json = "{\"temp\":" + String(t) + 
+                ",\"hum\":" + String(hum_soil) + "}"; 
+                
+  return json;
+}
+
+void loop() {
+  if (!client.connected()) {
+    reconnect();
+  }
+  client.loop();
+
+  static unsigned long lastMsg = 0;
+  unsigned long now = millis();
+  if (now - lastMsg > 5000) { // ส่งทุก 5 วินาที
+    lastMsg = now;
+    String payload = makePayload();
+    
+    if (client.publish(mqtt_topic, payload.c_str())) {
+       Serial.print("Sent JSON: ");
+       Serial.println(payload);
+    } else {
+       Serial.println("Publish failed");
+    }
+  }
+}
+
+-----------------------------------
+// 
+ใน Node-red มี 2 ค่า  temp , hum (กันลืม)
+
+-----------------------------------
+!!//---- SQL สร้างฐานข้อมูล ----//!!
+-- ต้องสร้างตารางก่อนค่อยเขียน code !!
+
+CREATE TABLE soil_logs (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    temperature FLOAT,
+    humidity INT,
+    timeset TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-----------------------------------
+// 
+ติดตั้งในNode-red Palette: node-red-dashboard, node-red-node-mysql
+
+------------------------------------------------
+//-- วิธีตั้งค่า Node-red --//
+
+//-- mqtt in --
+1) ตั้ง Server = mosquitto:1883
+   - เป็น mosquitto
+   - Port = 1883
+   - Protocol = MQTT V3.1.1
+   - Keep Alive = 60
+   - Session = ✅ Use clean session
+
+2) Action = Subscribe to single topic
+
+3) Topic = sensors/field1 (ตาม Arduino)
+
+3) QoS = 2
+
+4) Output = a parsed JSON object
+
+5) ในส่วน Security (ตาม Arduino)
+   - ตั้ง Username = myuser
+   - ตั้ง Password = mypassword
+
+------------------------------------------------
+//-- gauge hum -- (ความชื้น)
+1) Group = [Home] Default
+
+2) Type = Gauge
+
+3) Lable = Humidity
+
+4) Value format = {{msg.payload.hum}}
+
+5) Range = min 0 max 100
+
+------------------------------------------------
+//-- gauge temp -- (อุณหภูมิ)
+1) Group = [Home] Default
+
+2) Type = Gauge
+
+3) Lable = Temperature
+
+4) Value format = {{msg.payload.temp}}
+
+5) Units = ํC
+
+6) Range = min 0 max 50
+
+------------------------------------------------
+//-- change set ตัวเชื่อม -- (กราฟอุณหภูมิ)
+1) Set อันแรก msg. payload
+       อันสอง msg. payload.temp
+
+2) -- chart กราฟอุณหภูมิ --
+   1. Group = [Home] Default
+   2. Label = History
+   3. Type = Line chart
+   4. X-axis = last 1 hours
+   5. X-axis Label = HH:mm:ss
+   6. Y-axis = min 0 max 100
+
+------------------------------------------------
+//-- function --
+-- เขียน Java
+- var t = msg.payload.temp;
+  var h = msg.payload.hum;
+
+  msg.topic = 'INSERT INTO soil_logs (temperature, humidity) VALUES (${t}, ${h})';
+  return msg.
+
+------------------------------------------------
+//-- mysql --
+1) Name = IoT DB
+
+2) Database = iot_garden (ตาม docker-compose)
+   -- เข้ามาแก้ใน iot_garden
+      1. Host = mysql_db (ตาม docker-compose)
+      2. Port = 3306
+      3. User = root
+      4. Password = rootpassword (ตาม docker-compose)
+      5. Database = iot_garden (ตาม docker-compose)
+      6. Charset = UTF8
+
+------------------------------------------------
+//-- change set ตัวเชื่อม -- (แสดงค่าเวลา)
+1) Set อันแรก msg. payload
+       อันสอง J: $fromMillis($millis(), '[H01]:[m01]:[s01]')
+
+2) -- text แสดงข้อความเวลา --
+   1. Group = [Home] Default
+   2. Label = Last Update
+   3. Value format = {{msg.payload}}
+   4. Layout = แล้วแต่ความต้องการ
+
+------------------------------------------------
+//-- ดูหน้า Dashboad ui -- (แสดงค่าเวลา)
+-- ตัวอย่าง - http://192.168.199.41:1880/ui/
+
+------------------------------------------------
+//-- ภาพโดยรวมของ flow ใน Node-red -- 
+
+[ MQTT In (sensors/field1) ]
+      │
+      ├──► [ Debug (Check Data) ]
+      │
+      ├──► [ UI Gauge (Humidity) ]
+      │
+      ├──► [ UI Gauge (Temperature) ]
+      │
+      ├──► [ Function (Prepare SQL) ] ──► [ MySQL Node (IoT DB) ]
+      │
+      ├──► [ Change Node ] ───────────► [ UI Chart (History) ]
+      │
+      └──► [ Change Node ] ───────────► [ UI Text (Last Update) ]
+

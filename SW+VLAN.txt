@@ -1,0 +1,217 @@
+!!-- เวลาจะพิมพ์คำสั่งให้พิม sudo nano --!!
+
+// 🗺️ แผนการทำงาน (Step-by-Step) // !!--บน server--
+🛠️ ขั้นตอนที่ 1: สร้าง VLAN บน Debian
+-- สมมติว่าเราจะทำ 2 วงตามโจทย์:
+VLAN 10: Server Network (วง 192.168.10.1)
+VLAN 20: Dev Network (วง 192.168.20.1)
+
+วิธีทำ:
+1) ติดตั้งแพ็คเกจ vlan 
+- sudo apt install vlan -y
+
+2) แก้ไขไฟล์ /etc/network/interfaces
+- # --- VLAN 10 (Server) ---
+auto ens19.10
+iface ens19.10 inet static
+    address 192.168.10.1/24
+    vlan-raw-device ens19
+
+# --- VLAN 20 (Dev) ---
+auto ens19.20
+iface ens19.20 inet static
+    address 192.168.20.1/24
+    vlan-raw-device ens19
+
+3) รีสตาร์ท Network (sudo systemctl restart networking)
+4) เช็ค ip a คุณจะเห็นการ์ดงอกขึ้นมาใหม่ชื่อ ens19.10 และ ens19.20
+
+------------------------------
+🛠️ขั้นตอนที่ 2: ตั้งค่า DHCP ให้แจก 2 วง
+-- เมื่อมีถนนแล้ว เราก็บอก DHCP ว่าให้แจกบัตรคิวสำหรับถนน 2 เส้นนี้
+1) แก้ไข /etc/default/isc-dhcp-server:
+  เปลี่ยนจาก INTERFACESv4="ens19"
+- เป็น INTERFACESv4="ens19 ens19.10 ens19.20"
+
+2) แก้ไข /etc/dhcp/dhcpd.conf:
+-- เพิ่มประกาศ subnet สำหรับ 2 วงนี้:
+   - ข้อมูลโค้ด
+# วง VLAN 10
+subnet 192.168.10.0 netmask 255.255.255.0 {
+    range 192.168.10.10 192.168.10.200;
+    option routers 192.168.10.1;
+    option domain-name-servers 8.8.8.8;
+}
+
+# วง VLAN 20
+subnet 192.168.20.0 netmask 255.255.255.0 {
+    range 192.168.20.10 192.168.20.200;
+    option routers 192.168.20.1;
+    option domain-name-servers 8.8.8.8;
+}
+
+3) รีสตาร์ท DHCP (sudo systemctl restart isc-dhcp-server)
+
+-------------------------
+🛠️การทดสอบระบบ VLAN + DHCP
+🚀 วิธีทดสอบ (Step-by-Step)
+-- เมื่อตั้งค่า Switch เสร็จแล้ว ให้ทำการทดสอบดังนี้ครับ:
+🟢 การทดสอบที่ 1: ทดสอบ VLAN 10 (Server Network)
+1) เอาสายแลนโน้ตบุ๊ก เสียบเข้าที่ Switch ช่องที่ตั้ง VLAN 10
+
+2) ที่โน้ตบุ๊ก สั่งขอ IP ใหม่:
+- ipconfig /release
+- ipconfig /renew
+- ipconfig
+
+3) ดูผลลัพธ์:
+- คุณต้องได้ IP วง 192.168.10.xxx
+- Gateway ต้องเป็น 192.168.10.1
+
+------------------------
+⚙️ ตั้งค่า Bridge ใน Proxmox
+-- คุณต้องไปบอก Proxmox ว่า "สะพาน vmbr1 นี้ อนุญาตให้ VLAN ผ่านได้นะ"
+1) ไปที่หน้าเว็บ Proxmox -> คลิกที่ชื่อ Node (sirasit) -> System -> Network
+2) ดับเบิลคลิกที่ vmbr1 (หรือ Bridge ตัวที่เสียบสายแลนช่อง ens19 ออกไปหา Switch)
+3) ติ๊กถูกช่อง [✓] VLAN aware
+4) กด OK
+5) กด Apply และ Reboot
+
+--🔌 ตั้งค่า Hardware ของ VM (Debian)--
+-- เราต้องเช็คว่าเราเสียบสายให้ VM ถูกแบบหรือเปล่า
+1) ไปที่ VM Debian -> Hardware
+2) ดับเบิลคลิกที่การ์ดแลนใบที่ 2 (net1 ที่คู่กับ vmbr1)
+3) เช็คช่อง VLAN Tag:
+- ต้องเว้นว่างไว้ (No VLAN): ✅ ถูกต้อง
+- !! ห้ามใส่เลข: ❌ (ถ้าใส่เลข เช่น 10 แปลว่า Proxmox จะแกะป้ายออกก่อนส่งให้ Debian ทำให้ Debian ไม่รู้ว่าเป็น VLAN อะไร)
+
+--------------------------------
+🚀 วิธีใช้งาน (Scenario) คุยกับ server
+- โน้ตบุ๊กคุณจะกลายเป็นลูกข่ายของ "แผนก Server" (VLAN 10)
+- คุณจะได้ IP เช่น 192.168.10.100 (จาก DHCP)
+- วิธีคุยกับ Server: คุณต้องเรียกหา Server ที่เบอร์ 192.168.10.1 <<!!
+
+-------------------------------
+!!-- คำสั่งสำหรับดู DHCP แจก IP --!!
+
+- vi /ver/lib/dhcp/dhcpd.leases
+
+------------------------------------------------
+//-- วิธีตั้งค่า Sw--//
+
+//-- login --
+1) เข้า IP จาก DHCP ปล่อยมาให้
+2) เข้า cisco cisco และตั้งชื่อกับรหัสที่ตั้งเอง
+3) ให้ตั้งค่าเป็น L3 และ Apply
+
+------------------------------------------------
+//-- ตั้งค่า Spanning tree --
+-- ไปที่ STP status & Global Settings
+   1) กดเลือก Muittiple STP 
+      //อนุญาตให้ STP สร้าง STP ได้หลายอัน ให้มาจัดการกับ VLAN
+   2) กด Save
+
+------------------------------------------------
+//-- link aggregation -- (การรวมลิงค์)
+-- ไปที่ Port Management
+   1) ไปที่ Link Aggregation -> LAG Management
+   2) กดเลือก LAG (เริ่มต้น 1) //ใน SW หนึ่งเครื่องจะรวมได้ 8 ลิงค์
+            - ตั้งชื่อลิงค์ที่เลือก 
+            - LACP กด Enable //เป็นการใช้ SW หลายๆเครื่องให้เชื่อมต่อกัน
+            - กดเลือก Port 4 Port 
+
+------------------------------------------------
+//-- mac address -- 
+-- ไปที่ MAC Address Tables
+   1) เข้าcmp กด ip a ที่เครื่องทำ server ดู ip ของ server (ของพี่เขา getmac)
+   2) ไปที่ Static Addresse
+      - กด Add ใส่ MAC ที่ได้ในช่อง MAC Address
+      - กดเลือก Port ที่ SW เสียบอยู่
+      - กด Apply และ Save
+
+   3) ไปที่ Security -> Port Security
+      - กดเลือก Port ที่เสียบ SW
+      - กด Edit -> กด Lock //ล็อคให้ใช้สำหรับ Port นี้เท่านั้น
+      - กด Apply
+
+------------------------------------------------
+//-- dhcp snooping -- (กำหนดค่าป้องกันการแจก IP DHCP)
+-- ไปที่ IP Configuration
+   1) ไปที่ DHCP Snooping/Relay -> Properties
+      - กดที่ DHCP Snooping Status เป็น Enable
+      - กด Apply และ Save
+
+   2) ไปที่ DHCP Snooping/Relay -> DHCP Snooping Trusted Interfaces
+      - กด Port ที่ server เสียบอยู่ -> กด Edit
+      - กดให้เป็น Yes และ กด Apply // SW จะเชื่อถือแค่ Port นี้ ในการแจก DHCP
+
+------------------------------------------------
+//-- ARP inspection -- (กำหนดค่าป้องกันการใช้ server inspection)
+-- ไปที่ Security 
+   1) ไปที่ ARP Inspection -> Properties
+      - กด ARP Inspection Status เป็น Enable //ทำ DHCP Snooping ก่อน
+      - กด Apply
+      //ป้องกันการปลอม MAC Address
+
+------------------------------------------------
+//-- VLAN -- (ทำให้การทำงานต่างๆ ติดต่อสื่อสารกันได้)
+-- ไปที่ VLAN Managemnet
+   1) ไปที่ VLAN Settings และกด Add
+      - สร้าง ID = 10
+        VLAN Name = VLAN serv
+      - สร้าง ID = 20
+        VLAN Name = VLAN Dev
+      - กด Apply
+
+   2) ไปที่ Interface Settings
+      - เลือกPort ที่ต้องการเป็น VLAN 10 กับ 20
+      - กด Edit เลือกเป็น Access
+      - กด Apply
+    
+   3) ไปที่ Port to VLAN
+      - เลือก VLAN 10 กด GO
+      - ให้ Port ที่ 1 เป็น Tagged
+      - ให้ Port ที่เราเลือกเป็น VLAN 10 เป็น Untagged
+
+      - เลือก VLAN 20 กด GO
+      - ให้ Port ที่ 1 เป็น Tagged
+      - ให้ Port ที่เราเลือกเป็น VLAN 20 เป็น Untagged
+      - กด Apply
+
+    4) ไปที่ Port VLAN Membership (เช็คความถูกต้อง)
+
+    5) ไปที่ IP Configuration
+       - ไปที่ IPv4 Interface และ กด Add
+         1. เปลี่ยนตรง VLAN เป็น 10
+         2. กด Static IP Address
+            - IP Address = 192.168.10.254 !!
+            - Mask กด Prefix Length = 24
+            - กด Apply
+
+         3. เปลี่ยนตรง VLAN เป็น 20
+         4. กด Static IP Address
+            - IP Address = 192.168.20.254 !!
+            - Mask กด Prefix Length = 24
+            - กด Apply
+            - กด Save
+       
+     6) ไปที่ IP Configuration -> DHCP Snooping/Relay
+        1. ไปที่ Properties
+           - กด DHCP Relay เป็น Enable
+           - กด Apply
+
+        2. ไปที่ DHCP Relay server Table
+           - กด Add 
+           - ใส่ DHCP server IP Address = IP server
+           - กด Apply
+
+     7) ไปที่ UDP Relay/IP Helper
+        - กด Add
+          1. Source IP Interface = All
+          2. Destination IP Address = IP server
+          3. กด Apply
+
+     8) ตรวจสอบ
+        - ipconfig
+        - ถ้าไม่ได้ให้ใช้คำสั่ง - ipconfig /release
+                        - ipconfig /renew 
